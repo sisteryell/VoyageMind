@@ -1,16 +1,17 @@
 # VoyageMind
 
-A travel planning assistant powered by GPT-4o-mini. You pick a country, budget, duration, and travel style — it gives you city recommendations and a day-by-day itinerary.
+VoyageMind is an AI-powered travel planning app built with FastAPI and OpenAI. Choose a destination, budget, trip length, and travel style to get ranked city recommendations and day-by-day itineraries. You can also ask follow-up questions or compare two countries.
 
 ---
 
 ## What it does
 
-- Runs a specialist AI agent based on your chosen travel style (solo, honeymoon, adventure, etc.)
+- Runs specialist AI agents based on your selected travel styles, or a generic planner when none are selected
 - Aggregates the results into ranked city recommendations
 - Builds a detailed itinerary for each recommended city
 - Lets you ask follow-up questions about your trip
 - Compare two countries side by side
+- Provides a browser-based interface and a JSON API
 
 ---
 
@@ -27,7 +28,7 @@ A travel planning assistant powered by GPT-4o-mini. You pick a country, budget, 
 | Food | Street food, local restaurants, food markets |
 | Nature | National parks, wildlife, scenic landscapes |
 
-If you pick multiple styles, all relevant agents run in parallel and the aggregator combines them.
+If you pick multiple compatible styles, their agents run in parallel and the aggregator combines their recommendations. Solo, family, and honeymoon are mutually incompatible; when conflicting styles are submitted, the first selected style is kept and the response includes a warning.
 
 ---
 
@@ -37,38 +38,26 @@ If you pick multiple styles, all relevant agents run in parallel and the aggrega
 VoyageMind/
 ├── main.py               # FastAPI app setup
 ├── routes.py             # API endpoints
-├── agents.py             # Agent functions + TRAVEL_STYLE_AGENT_MAP
+├── agents.py             # Agent implementations and travel-style mapping
 ├── schemas.py            # Request/response models
 ├── config.py             # Settings from .env
 ├── exceptions.py         # Custom error classes
 ├── services.py           # OpenAI client
+├── travel_constraints.py # Travel-style compatibility rules
 ├── controllers/
-│   └── travel_controller.py
+│   └── travel_controller.py # Request handling
 ├── models/
-│   └── travel_model.py
-├── requirements.txt
-├── .env                  # Your API keys
+│   └── travel_model.py   # Agent orchestration
+├── prompts/              # System and user prompts for each agent
 ├── static/
-│   ├── css/style.css
-│   ├── js/main.js
+│   ├── css/
+│   ├── js/
 │   └── favicon.svg
 ├── templates/
-│   └── index.html
-└── prompts/
-    ├── adventure/
-    │   ├── system.txt
-    │   └── user.txt
-    ├── aggregator/
-    ├── chat/
-    ├── family/
-    ├── food_cuisine/
-    ├── history_culture/
-    ├── honeymoon/
-    ├── itinerary/
-    ├── nature/
-    ├── relaxation/
-    ├── solo/
-    └── transportation/
+│   └── index.html        # Browser interface
+├── requirements.txt
+├── Dockerfile
+└── docker-compose.yml
 ```
 
 ---
@@ -85,7 +74,7 @@ cd VoyageMind
 ```bash
 python -m venv venv
 # Windows
-venv\Scripts\activate
+.\venv\Scripts\Activate.ps1
 # Linux / macOS
 source venv/bin/activate
 ```
@@ -95,27 +84,41 @@ source venv/bin/activate
 pip install -r requirements.txt
 ```
 
-**4. Create your `.env` file**
+**4. Configure environment variables**
 
-Open `.env` and fill in your keys:
+Create a `.env` file in the project root and add your OpenAI API key and a booking link:
 ```env
-OPENAI_API_KEY=sk-...
-OPENAI_MODEL = gpt-4o-mini
-OPENAI_TIMEOUT = 60
-OPENAI_MAX_RETRIES = 3
-APP_NAME = VoyageMind
-APP_VERSION = 2.0.0
-DEBUG = false
-LOG_LEVEL = INFO
-BOOKING_URL = https://your-booking-service.example/holidays
+OPENAI_API_KEY=your-openai-api-key
+BOOKING_URL=https://your-booking-service.example/holidays
+OPENAI_MODEL=gpt-4o-mini
+OPENAI_TIMEOUT=60
+OPENAI_MAX_RETRIES=3
+APP_NAME=VoyageMind
+APP_VERSION=2.0.0
+DEBUG=false
+LOG_LEVEL=INFO
 ```
 
-**5. Run the app**
+`OPENAI_API_KEY` and `BOOKING_URL` are required. Keep `.env` private; it is excluded from version control.
+
+**5. Run the app locally**
 ```bash
 uvicorn main:app --reload
 ```
 
 Open **http://localhost:8000** in your browser.
+
+FastAPI's interactive API documentation is available at **http://localhost:8000/docs** (and ReDoc at **http://localhost:8000/redoc**).
+
+### Run with Docker Compose
+
+After creating `.env` as described above, start the app with:
+
+```bash
+docker compose up --build
+```
+
+Open **http://localhost:8000**. Stop the container with `Ctrl+C`.
 
 ---
 
@@ -129,17 +132,19 @@ Returns app status and version. No auth required.
 {"status": "healthy", "version": "2.0.0"}
 ```
 
+The version is controlled by `APP_VERSION`.
+
 ---
 
 ### `POST /plan`
-Generate city recommendations and itineraries.
+Generate city recommendations and itineraries. Country names are validated and normalized. If `travel_styles` is empty, the generic planner is used.
 
 **Request**
 ```json
 {
   "country": "Japan",
   "budget": "mid",
-  "duration": 3,
+  "duration": 5,
   "city_count": 2,
   "travel_styles": ["solo", "food"],
   "session_id": null
@@ -150,19 +155,20 @@ Generate city recommendations and itineraries.
 |-------|------|---------|-------------|
 | `country` | string | — | Destination country (required) |
 | `budget` | string | `"mid"` | One of: `budget`, `mid`, `luxury` |
-| `duration` | int | 3 | Trip length in days (1–30) |
-| `city_count` | int | 2 | Number of cities to recommend (1–5) |
+| `duration` | int | 5 | Trip length in days (1–30) |
+| `city_count` | int | 2 | Number of cities to recommend (1–3) |
 | `travel_styles` | string[] | [] | Styles from: `adventure`, `relaxation`, `family`, `honeymoon`, `solo`, `culture`, `food`, `nature` |
-| `session_id` | string \| null | null | Optional id for idempotency/tracking |
+| `session_id` | string \| null | null | Optional session identifier; one is generated when omitted |
 
 **Response**
 ```json
 {
   "country": "Japan",
   "budget": "mid",
-  "duration": 3,
+  "duration": 5,
   "city_count": 2,
   "travel_styles": ["solo", "food"],
+  "style_warnings": [],
   "recommendations": [
     {
       "city": "Tokyo",
@@ -192,7 +198,7 @@ Generate city recommendations and itineraries.
 ---
 
 ### `POST /chat`
-Ask a follow-up question about a country. Optionally pass `recommendations` from a previous `/plan` for context.
+Ask a follow-up question about a country. Pass `recommendations` from a previous `/plan` response to provide trip context.
 
 **Request**
 ```json
@@ -209,11 +215,11 @@ Ask a follow-up question about a country. Optionally pass `recommendations` from
 | Field | Type | Description |
 |-------|------|-------------|
 | `question` | string | Your question (required, max 500 chars) |
-| `country` | string | Destination country |
-| `budget` | string | One of: `budget`, `mid`, `luxury` |
-| `duration` | int | Trip length in days (1–30) |
-| `travel_styles` | string[] | Same as `/plan` |
-| `recommendations` | object[] | Optional; from a previous `/plan` for context |
+| `country` | string | Destination country (required) |
+| `budget` | string | One of: `budget`, `mid`, `luxury` (default: `"mid"`) |
+| `duration` | int | Trip length in days (1–30; default: 5) |
+| `travel_styles` | string[] | Same styles as `/plan` (default: `[]`) |
+| `recommendations` | object[] | Optional; recommendations from `/plan` (default: `[]`) |
 
 **Response**
 ```json
@@ -225,7 +231,7 @@ Ask a follow-up question about a country. Optionally pass `recommendations` from
 ---
 
 ### `POST /compare`
-Compare two countries for a given travel style. Returns two full plan objects (same shape as `/plan` response).
+Compare two countries for the selected travel styles. Returns a plan for each country; each plan contains two city recommendations.
 
 **Request**
 ```json
@@ -240,11 +246,11 @@ Compare two countries for a given travel style. Returns two full plan objects (s
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `country_a` | string | First country |
-| `country_b` | string | Second country |
-| `budget` | string | One of: `budget`, `mid`, `luxury` |
-| `duration` | int | Trip length in days (1–30) |
-| `travel_styles` | string[] | Same as `/plan` |
+| `country_a` | string | First destination country (required) |
+| `country_b` | string | Second destination country (required) |
+| `budget` | string | One of: `budget`, `mid`, `luxury` (default: `"mid"`) |
+| `duration` | int | Trip length in days (1–30; default: 5) |
+| `travel_styles` | string[] | Same styles as `/plan` (default: `[]`) |
 
 **Response**
 ```json
@@ -278,15 +284,15 @@ Compare two countries for a given travel style. Returns two full plan objects (s
 
 | Variable | Required | Default | Description |
 |----------|----------|--------|-------------|
-| `OPENAI_API_KEY` | ✅ | — | Your OpenAI API key |
-| `OPENAI_MODEL` | ❌ | `gpt-4o-mini` | Model to use |
-| `OPENAI_TIMEOUT` | ❌ | 60 | Request timeout (seconds) |
-| `OPENAI_MAX_RETRIES` | ❌ | 3 | Retries with exponential backoff |
-| `APP_NAME` | ❌ | VoyageMind | Application name |
-| `APP_VERSION` | ❌ | 2.0.0 | Application version |
-| `DEBUG` | ❌ | false | Debug mode (keep false in production) |
-| `LOG_LEVEL` | ❌ | INFO | Logging level |
-| `BOOKING_URL` | ✅ | — | External travel-package booking URL configured in `.env` |
+| `OPENAI_API_KEY` | Yes | — | OpenAI API key |
+| `OPENAI_MODEL` | No | `gpt-4o-mini` | Model used for completions |
+| `OPENAI_TIMEOUT` | No | `60` | OpenAI request timeout in seconds |
+| `OPENAI_MAX_RETRIES` | No | `3` | Maximum OpenAI request attempts |
+| `APP_NAME` | No | `VoyageMind` | Application name |
+| `APP_VERSION` | No | `2.0.0` | Application version |
+| `DEBUG` | No | `false` | Debug setting |
+| `LOG_LEVEL` | No | `INFO` | Application log level |
+| `BOOKING_URL` | Yes | — | Link used by the booking buttons in the web interface |
 
 ---
 
